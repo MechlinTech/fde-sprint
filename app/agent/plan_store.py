@@ -35,6 +35,13 @@ SELECT id, bug_id, status, file_path, created_at, pr_url
 FROM bugfix_plans ORDER BY id DESC LIMIT %s
 """
 
+
+# Plans that wait for a developer, oldest first, however old they are.
+WAITING_SQL = """
+SELECT id, bug_id, status, file_path, created_at, pr_url
+FROM bugfix_plans WHERE status = 'proposed' ORDER BY id
+"""
+
 PUBLISHED_SQL = """
 UPDATE bugfix_plans SET status = 'published', branch = %s, pr_url = %s
 WHERE id = %s AND status = 'approved'
@@ -122,6 +129,10 @@ def decide_plan(conn: psycopg.Connection, plan_id: int, status: str) -> bool:
 def list_plans(conn: psycopg.Connection, limit: int = 10) -> list[tuple]:
     """Newest plans first: (id, bug_id, status, file_path, created_at, pr_url)."""
     return conn.execute(LIST_SQL, (limit,)).fetchall()
+
+def list_waiting_plans(conn: psycopg.Connection) -> list[tuple]:
+    """Plans still 'proposed', oldest first: same columns as list_plans."""
+    return conn.execute(WAITING_SQL).fetchall()
 
 
 def record_published(conn: psycopg.Connection, plan_id: int, branch: str, pr_url: str | None) -> None:

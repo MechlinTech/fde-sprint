@@ -23,7 +23,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.agent.hub import McpHub
 from app.agent.job_store import list_jobs
-from app.agent.plan_store import StoredPlan, get_plan, list_plans
+from app.agent.plan_store import StoredPlan, get_plan, list_plans, list_waiting_plans
 from app.agent.publish import PublishError, approve_and_publish, reject
 from app.agent.worker import describe
 from app.db import get_connection
@@ -69,9 +69,10 @@ RUNS: dict[int, Run] = {}
 RUNS_LOCK = threading.Lock()
 
 
-def fetch_overview() -> tuple[list[tuple], list[tuple]]:
+def fetch_overview() -> tuple[list[tuple], list[tuple], list[tuple]]:
+    """(plans waiting for a decision, newest plans, newest jobs)."""
     with get_connection() as conn:
-        return list_plans(conn, 20), list_jobs(conn, 20)
+        return list_waiting_plans(conn), list_plans(conn, 20), list_jobs(conn, 20)
 
 
 def fetch_plan(plan_id: int) -> StoredPlan | None:
@@ -121,7 +122,7 @@ table { border-collapse: collapse; width: 100%; margin-bottom: 24px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #d0d7de; font-size: 14px; }
 pre { background: #f6f8fa; padding: 12px; overflow-x: auto; font-size: 13px; }
 .note { padding: 10px 12px; border-radius: 6px; background: #f6f8fa; }
-.error { background: #ffebe9; } .done { background: #dafbe1; }
+.error { background: #ffebe9; } .done { background: #dafbe1; } .waiting { background: #fff8c5; }
 form { margin: 12px 0; } input[name=confirm] { width: 160px; } button { padding: 6px 14px; }
 """
 
@@ -130,8 +131,8 @@ def e(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
-def page(title: str, body: str, refresh: bool = False) -> HTMLResponse:
-    meta = '<meta http-equiv="refresh" content="5">' if refresh else ""
+def page(title: str, body: str, refresh: int = 0) -> HTMLResponse:
+    meta = f'<meta http-equiv="refresh" content="{int(refresh)}">' if refresh else ""
     return HTMLResponse(f"<!doctype html><html><head><meta charset='utf-8'>{meta}<title>{e(title)}</title>"
                         f"<style>{STYLE}</style></head><body>{body}</body></html>")
 
@@ -148,28 +149,41 @@ def pr_link(url: str | None) -> str:
     return ""
 
 
-@app.get("/", response_class=HTMLResponse)
-def overview() -> HTMLResponse:
-    plans, jobs = fetch_overview()
-    plan_rows = "".join(
+def plan_table(rows: list[tuple]) -> str:
+    body = "".join(
         f"<tr><td><a href='/plans/{int(pid)}'>#{int(pid)}</a></td><td>{e(bug)}</td><td>{e(status)}</td>"
         f"<td>{e(path)}</td><td>{created:%Y-%m-%d %H:%M}</td><td>{pr_link(url)}</td></tr>"
-        for pid, bug, status, path, created, url in plans
+        for pid, bug, status, path, created, url in rows
     )
+    return ("<table><tr><th>Plan</th><th>Bug</th><th>Status</th><th>File</th><th>Created</th><th>PR</th></tr>"
+            f"{body}</table>")
+
+
+@app.get("/", response_class=HTMLResponse)
+def overview() -> HTMLResponse:
+    waiting, plans, jobs = fetch_overview()
+    if waiting:
+        waiting_html = (f"<p class='note waiting'>{len(waiting)} plan(s) wait for your decision. "
+                        "Open one to read the fix, then approve or reject it.</p>" + plan_table(waiting))
+    else:
+        waiting_html = "<p class='note'>Nothing is waiting for you.</p>"
     job_rows = "".join(
         f"<tr><td>#{int(jid)}</td><td>{e(bug)}</td><td>{e(status)}</td><td>{e(tries)}</td>"
         f"<td>{f'#{int(plan)}' if plan else ''}</td><td>{created:%Y-%m-%d %H:%M}</td><td>{e((error or '')[:80])}</td></tr>"
         for jid, bug, status, tries, plan, created, error in jobs
     )
-    return page("Bug-fix agent", f"""
+    title = f"({len(waiting)}) Bug-fix agent" if waiting else "Bug-fix agent"
+    return page(title, f"""
 <h1>Bug-fix agent</h1>
 <p>Plans wait here for a developer. Approving runs the repo's tests in a locked container and opens a
-<b>draft</b> pull request. The agent never merges.</p>
-<h2>Plans</h2>
-<table><tr><th>Plan</th><th>Bug</th><th>Status</th><th>File</th><th>Created</th><th>PR</th></tr>{plan_rows}</table>
+<b>draft</b> pull request. The agent never merges. This page refreshes every 30 seconds.</p>
+<h2>Waiting for you</h2>
+{waiting_html}
+<h2>All plans</h2>
+{plan_table(plans)}
 <h2>Jobs</h2>
 <table><tr><th>Job</th><th>Bug</th><th>Status</th><th>Tries</th><th>Plan</th><th>Created</th><th>Note</th></tr>{job_rows}</table>
-""")
+""", refresh=30)
 
 
 @app.get("/plans/{plan_id}", response_class=HTMLResponse)
@@ -206,7 +220,7 @@ def plan_page(plan_id: int) -> HTMLResponse:
   <input type="hidden" name="csrf" value="{e(CSRF_TOKEN)}"><button>Reject</button> (nothing is written to GitHub)
 </form>""")
     parts.append(f"<h2>Change</h2><pre>{e(plan.diff)}</pre>")
-    return page(f"Plan #{plan.id}", "".join(parts), refresh=running)
+    return page(f"Plan #{plan.id}", "".join(parts), refresh=5 if running else 0)
 
 
 def csrf_ok(token: str) -> bool:

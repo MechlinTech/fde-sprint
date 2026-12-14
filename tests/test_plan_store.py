@@ -13,7 +13,9 @@ from app.agent.analyze import BugAnalysis
 from app.agent.locate import LocateResult
 from app.agent.patch import Edit, FixProposal, build_patch
 from app.agent.pipeline import FixPlan
-from app.agent.plan_store import decide_plan, get_plan, plan_row, save_plan, sha256_text
+from app.agent.plan_store import (
+    decide_plan, get_plan, list_waiting_plans, plan_row, save_plan, sha256_text,
+)
 from app.agent.tickets import BugTicket
 
 SOURCE = "def buggy(a, b):\r\n    total = a + b\r\n    return total - 1\r\n"
@@ -77,3 +79,11 @@ def test_database_refuses_files_outside_app(db):
     bad = replace(PLAN, patch=replace(PLAN.patch, file="tests/test_calc.py"))
     with pytest.raises(psycopg.errors.CheckViolation):
         save_plan(db, bad, "bug-playground", "test-model")
+
+
+def test_waiting_list_holds_only_undecided_plans(db):
+    waiting_id = save_plan(db, PLAN, "bug-playground", "test-model")
+    decided_id = save_plan(db, PLAN, "bug-playground", "test-model")
+    decide_plan(db, decided_id, "rejected")
+    ids = [row[0] for row in list_waiting_plans(db)]
+    assert waiting_id in ids and decided_id not in ids        

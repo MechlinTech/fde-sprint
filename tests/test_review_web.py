@@ -26,7 +26,9 @@ def make_plan(**changes):
 def fakes(monkeypatch):
     state = {"plan": make_plan(), "started": [], "rejected": []}
     monkeypatch.setattr(web, "fetch_plan", lambda plan_id: state["plan"] if plan_id == state["plan"].id else None)
+    state["waiting"] = [(7, 14137, "proposed", "app/tools.py", NOW, None)]
     monkeypatch.setattr(web, "fetch_overview", lambda: (
+        state["waiting"],
         [(7, 14137, "proposed", "app/tools.py", NOW, None),
          (6, 14099, "published", "app/search.py", NOW, "https://github.com/me/repo/pull/3")],
         [(15, 14073, "failed", 1, None, NOW, "LocateFailedError: no location")],
@@ -55,6 +57,19 @@ def test_overview_lists_plans_and_jobs(client):
     assert "#7" in r.text and "14137" in r.text and "LocateFailedError" in r.text
     assert "https://github.com/me/repo/pull/3" in r.text
 
+def test_waiting_plans_are_shown_first_and_counted(client):
+    r = client.get("/")
+    assert r.text.index("Waiting for you") < r.text.index("All plans")
+    assert "1 plan(s) wait for your decision" in r.text
+    assert "<title>(1) Bug-fix agent</title>" in r.text
+    assert 'http-equiv="refresh" content="30"' in r.text
+
+
+def test_nothing_waiting_is_said_plainly(client, fakes):
+    fakes["waiting"] = []
+    r = client.get("/")
+    assert "Nothing is waiting for you." in r.text
+    assert "<title>Bug-fix agent</title>" in r.text
 
 def test_security_headers_are_set(client):
     r = client.get("/")
@@ -105,7 +120,7 @@ def test_unknown_plan_is_404(client):
 def test_running_approval_refreshes_and_hides_buttons(client):
     web.RUNS[7] = web.Run("running")
     r = client.get("/plans/7")
-    assert 'http-equiv="refresh"' in r.text
+    assert 'http-equiv="refresh" content="5"' in r.text
     assert "action=\"/plans/7/approve\"" not in r.text
 
 
