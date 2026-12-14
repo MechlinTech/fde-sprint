@@ -52,7 +52,11 @@ def type_and_tags(raw_text: str) -> tuple[str | None, set[str]]:
         data = json.loads(unwrap_untrusted(raw_text))
     except json.JSONDecodeError as error:
         raise TicketError(f"Work item response is not valid JSON: {error}") from error
-    fields = data.get("fields", {})
+    if not isinstance(data, dict):  # e.g. 'null' when the work item doesn't exist
+        raise TicketError("work item not found (empty response)")
+    fields = data.get("fields")
+    if not isinstance(fields, dict):
+        fields = {}
     tags = {tag.strip() for tag in str(fields.get("System.Tags") or "").split(";") if tag.strip()}
     return fields.get("System.WorkItemType"), tags
 
@@ -67,7 +71,10 @@ async def run_job(job: Job, hub: Any, settings: Settings, *,
     except (ToolCallError, MCPError) as error:  # e.g. the work item doesn't exist
         return Outcome("skipped", f"ticket not readable: {describe(error)}"), None
 
-    work_item_type, tags = type_and_tags(raw)
+    try:
+        work_item_type, tags = type_and_tags(raw)
+    except TicketError as error:
+        return Outcome("skipped", f"ticket not readable: {error}"), None
     if work_item_type != "Bug":
         return Outcome("skipped", f"work item is a {work_item_type}, not a Bug"), None
     if settings.agent_trigger_tag not in tags:  # tags are case-sensitive in Azure DevOps

@@ -117,6 +117,10 @@ def test_server_error_on_the_ticket_read_is_skipped():
     outcome, _ = run(JOB, FakeHub(error=MCPError(-32603, "Work item 5 does not exist")))
     assert (outcome.status, outcome.detail) == ("skipped", "ticket not readable: MCPError: Work item 5 does not exist")
 
+@pytest.mark.parametrize("response", ["null", "[]", '{"id": 5, "fields": null}', "not json"])
+def test_missing_or_odd_ticket_is_skipped(response):
+    outcome, _ = run(JOB, FakeHub(response))
+    assert outcome.status == "skipped"
 
 def test_describe_unwraps_exception_groups():
     wrapped = ExceptionGroup("unhandled errors in a TaskGroup", [ConnectionError("docker is not running")])
