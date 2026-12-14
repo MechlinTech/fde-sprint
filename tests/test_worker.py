@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import anyio
 import pytest
-
+from mcp.shared.exceptions import MCPError
 from app.agent.analyze import BugAnalysis
 from app.agent.hub import ToolCallError
 from app.agent.job_store import Job, enqueue_job
@@ -18,7 +18,7 @@ from app.agent.locate import LocateFailedError, LocateResult
 from app.agent.patch import Edit, FixProposal, build_patch
 from app.agent.pipeline import FixPlan
 from app.agent.tickets import BugTicket
-from app.agent.worker import MAX_ATTEMPTS, process_next, run_job, type_and_tags
+from app.agent.worker import MAX_ATTEMPTS, describe, process_next, run_job, type_and_tags
 
 BUG = 990001  # far away from real ticket numbers
 SETTINGS = SimpleNamespace(ado_project="Test Project", agent_trigger_tag="agent-ready",
@@ -113,6 +113,17 @@ def test_unreadable_ticket_is_skipped():
     assert outcome.status == "skipped"
     assert outcome.detail.startswith("ticket not readable")
 
+def test_server_error_on_the_ticket_read_is_skipped():
+    outcome, _ = run(JOB, FakeHub(error=MCPError(-32603, "Work item 5 does not exist")))
+    assert (outcome.status, outcome.detail) == ("skipped", "ticket not readable: MCPError: Work item 5 does not exist")
+
+
+def test_describe_unwraps_exception_groups():
+    wrapped = ExceptionGroup("unhandled errors in a TaskGroup", [ConnectionError("docker is not running")])
+    assert describe(wrapped) == "ConnectionError: docker is not running"
+    two = ExceptionGroup("g", [ValueError("a"), KeyError("b")])
+    assert describe(two) == "ValueError: a; KeyError: 'b'"
+
 
 def test_agent_failure_is_recorded_as_failed():
     outcome, _ = run(JOB, FakeHub(), plan_raising(LocateFailedError("no valid location")))
@@ -199,3 +210,15 @@ def test_unexpected_error_is_retried_then_failed(jobs_db):
     _, outcome = process(jobs_db, FakeHub(), broken)
     assert outcome.status == "failed"
     assert job_row(jobs_db, job_id) == ("failed", None, "ConnectionError: network down")
+
+
+def test_wrapped_error_from_the_hub_is_stored_readably(jobs_db):
+    job_id = enqueue_job(jobs_db, BUG)
+
+    @asynccontextmanager
+    async def broken_factory(settings):
+        raise ExceptionGroup("unhandled errors in a TaskGroup", [OSError("docker is not running")])
+        yield
+
+    anyio.run(lambda: process_next(SETTINGS, hub_factory=broken_factory, connect=connect_to(jobs_db), plan=plan_ok))
+    assert job_row(jobs_db, job_id) == ("queued", None, "OSError: docker is not running")    

@@ -10,6 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from mcp.shared.exceptions import MCPError
+
 from app.agent.analyze import AnalysisFailedError
 from app.agent.hub import McpHub, ToolCallError
 from app.agent.job_store import Job, claim_next_job, finish_job, requeue_job
@@ -24,6 +26,17 @@ from app.db import get_connection
 AGENT_FAILURES = (AnalysisFailedError, LocateFailedError, ProposeFailedError, TicketError)
 MAX_ATTEMPTS = 3  # unexpected errors (network, server start-up) are retried this many times
 TAG_FIELDS = ["System.WorkItemType", "System.Tags"]
+
+
+def describe(error: BaseException) -> str:
+    """Readable error text. Unwraps the ExceptionGroups that MCP's task groups put errors in."""
+    while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+        error = error.exceptions[0]
+    if isinstance(error, BaseExceptionGroup):
+        return "; ".join(describe(inner) for inner in error.exceptions)
+    if isinstance(error, MCPError):
+        return f"MCPError: {error.message}"
+    return f"{type(error).__name__}: {error}"
 
 
 @dataclass(frozen=True)
@@ -51,8 +64,8 @@ async def run_job(job: Job, hub: Any, settings: Settings, *,
         raw = await hub.call("ado", "wit_work_item", {
             "action": "get", "project": settings.ado_project, "id": job.bug_id, "fields": TAG_FIELDS,
         })
-    except ToolCallError as error:  # e.g. the work item doesn't exist
-        return Outcome("skipped", f"ticket not readable: {error}"), None
+    except (ToolCallError, MCPError) as error:  # e.g. the work item doesn't exist
+        return Outcome("skipped", f"ticket not readable: {describe(error)}"), None
 
     work_item_type, tags = type_and_tags(raw)
     if work_item_type != "Bug":
@@ -63,7 +76,7 @@ async def run_job(job: Job, hub: Any, settings: Settings, *,
     try:
         fix_plan = await plan(job.bug_id, hub, settings)
     except AGENT_FAILURES as error:
-        return Outcome("failed", f"{type(error).__name__}: {error}"), None
+        return Outcome("failed", describe(error)), None
     except Exception as error:
         if is_daily_limit(error):
             return Outcome("requeued", "Groq daily token limit reached"), None
@@ -85,9 +98,12 @@ async def process_next(settings: Settings | None = None, *, hub_factory: Callabl
     try:
         async with hub_factory(settings) as hub:  # read-only hub: writes are never switched on here
             outcome, fix_plan = await run_job(job, hub, settings, plan=plan)
-    except Exception as error:
-        status = "failed" if job.attempts >= MAX_ATTEMPTS else "requeued"
-        outcome = Outcome(status, f"{type(error).__name__}: {error}")
+    except Exception as error:  # MCP wraps errors in an ExceptionGroup: describe() unwraps it
+        detail = describe(error)
+        if is_daily_limit(detail):
+            outcome = Outcome("requeued", "Groq daily token limit reached")
+        else:
+            outcome = Outcome("failed" if job.attempts >= MAX_ATTEMPTS else "requeued", detail)
 
     with connect() as conn:  # one transaction: the plan and the job outcome are saved together
         if outcome.status == "planned":
