@@ -51,3 +51,37 @@ from a blockchain transaction, had been committed (20 and 27 Nov). They were rem
 - [ ] Never paste tokens or `.env` into chats, tickets, commits or logs
 - [ ] Before every commit: `git diff --cached | Select-String -Pattern "<token prefixes and company names>"`
 - [ ] After any suspected compromise: revoke and recreate every token from a clean device
+
+## Automatic trigger and approval page (Day 16–17)
+| Part | Reachable from | Protection |
+|---|---|---|
+| Receiver (`/hooks/azure-devops`) | Internet, through the tunnel or server HTTPS | Basic auth, size limit, takes only the work item ID, no API docs |
+| Worker | Nothing (no port) | Re-reads the ticket read-only, checks Bug type and exact tag before any LLM call |
+| Approval page | This machine only (SSH tunnel on a server) | Loopback and Host checks, form token, typed confirmation, no scripts, escaped model text |
+| Tunnel | Internet | Only while testing; subscription disabled when off |
+
+## Incident (14 Dec 2026)
+Between 9 and 14 Dec, four commits were pushed to `main` under the owner's name from other machines
+(time zones −08:00 and +00:00; one through GitHub's website or API):
+- `.gitignore` stopped ignoring `.env` and added `config.bat` (reverted by the last of the four commits);
+- `app/utils/session.py`: on import, reads an Ethereum transaction (`api.ethplorer.io`,
+  `ethereum.publicnode.com`), decodes JavaScript from it and runs it with `node`; imported from `app/main.py`;
+- `app/helpers/validation_helper.py`: a second copy of the loader, plus decoy helper files.
+
+**Found:** after `git pull`, `uvicorn app.main:app` failed with `ModuleNotFoundError` on the first new import,
+before the loader's import was reached.
+**Cleaned:** commit `65a026a` restores exactly the files of `3b255f9` (verified identical); the commits
+remain in history.
+**Root cause:** push access to the account had not been revoked after the 4 Dec incident.
+
+Remediation (tick only when done):
+- [ ] New GitHub password, two-factor on, other sessions signed out
+- [ ] All old GitHub tokens, unknown SSH keys and unknown apps removed; security log reviewed
+- [ ] New Groq key, Azure DevOps token and webhook password
+- [ ] IT informed (commit ids, files, domains) and laptop checked
+- [ ] Repository made private
+- [ ] Owner of the "no force push" ruleset on `main` confirmed
+
+**Lessons:** rotate every credential right after an incident, before cleaning up; after `git pull`, review
+incoming commits (`git log -p HEAD..origin/main`) before running anything; commits in your name from
+unfamiliar time zones are a warning sign.

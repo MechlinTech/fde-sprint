@@ -572,3 +572,63 @@ Entries with numbers link to the evidence (eval result files in `evals/results/`
   The realistic option for company code is the company-hosted Ollama server: code stays inside the
   company and no code changes are needed (OpenAI-compatible endpoint).
 - **Status:** Access requested (403 so far). No attempts to work around access controls.
+
+
+## Day 16 — Tue 8 to Mon 14 Dec 2026 (automatic trigger: webhook, jobs, worker)
+
+### D16-1: Start the agent from an Azure DevOps webhook, not a timer
+- **Decision:** A service hook ("Work item updated", Bug type, Tags changed) posts to our receiver.
+- **Limit:** Needs a public HTTPS address. For testing: a Cloudflare quick tunnel, whose address changes
+  on every start (the subscription URL must be updated), and which runs only while testing.
+
+### D16-2: The webhook is only a doorbell
+- **Decision:** From the payload we take the work item ID and nothing else; payloads are not signed.
+  The worker re-reads the ticket through the read-only MCP server and checks type and tag itself.
+- **Receiver rules:** Basic auth (constant-time compare), 1 MB limit, no API docs, ignored events answer 200
+  (other errors put the subscription on probation), database down answers 503 (Azure DevOps retries).
+  Only the receiver's port is ever exposed.
+
+### D16-3: An opt-in tag starts the agent
+- **Decision:** A developer adds the tag `agent-ready` (setting `AGENT_TRIGGER_TAG`); matched exactly.
+- **Learned:** Stakeholder access can apply existing tags but not create new ones; a Basic-access user
+  created the tag once.
+
+### D16-4: One job per bug
+- **Decision:** `bugfix_jobs.bug_id` is unique: retries and repeated updates become "duplicate".
+  A human can queue a skipped or failed job again with `python -m scripts.jobs retry N`.
+
+### D16-5: The worker skips early and records every outcome
+- **Decision:** One job at a time. Not a Bug, no tag or ticket not readable: skipped before any LLM call.
+  Agent failure: failed with the reason. Daily token limit: back in the queue. Other errors: retried
+  up to 3 times, then failed. Errors are unwrapped from MCP's ExceptionGroups so the real cause is stored.
+- **Evidence:** Bug 5 (doesn't exist) skipped; sample bug 14073 failed honestly ("no valid location");
+  bug 14137 tagged → plan #191 → approved → draft PR #7.
+
+## Day 17 — Tue 15 Dec 2026 (approval page, hosting choice, incident)
+
+### D17-1: The approval page is local-only
+- **Decision:** Answers only to 127.0.0.1 (client and Host checked), a fresh form token per start
+  against forged clicks, typed confirmation `approve N`, no JavaScript plus a strict CSP, all model text
+  escaped, only GitHub links clickable. On a server it is opened through an SSH tunnel.
+- **Evidence:** 27 tests in `tests/test_review_web.py`.
+
+### D17-2: Approving from the page runs the same code as the terminal
+- **Decision:** `approve_and_publish` in a background thread with its own event loop (child processes
+  work on Windows; the page stays responsive). "Waiting for you" lists every proposed plan.
+
+### D17-3: One command on the laptop
+- **Decision:** `python -m scripts.run_all` starts receiver, worker and approval page and stops all
+  three if one fails. Postgres (`docker compose up -d`) and the tunnel stay separate.
+
+### D17-4: Host on a free always-on server, not a free web host
+- **Decision:** Oracle Cloud Always Free Arm server (2 cores, 12 GB).
+- **Why not Render or Vercel:** the worker starts Docker containers (GitHub MCP server, test sandbox);
+  free web hosts give no Docker engine, Render has no free background workers, Vercel functions stop
+  after 300 s.
+- **Preconditions:** fresh credentials only; approval page reached through an SSH tunnel.
+- **Status:** account pending (card verification).
+
+### D17-5: Remove malicious commits with a new commit, not a force push
+- **Decision:** A ruleset blocks force pushes on `main`; we did not loosen it during an incident.
+  One commit restored the exact files of the last good commit. The history is hidden by making the
+  repository private.
