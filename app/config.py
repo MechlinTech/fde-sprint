@@ -72,7 +72,9 @@ class Settings(BaseSettings):
     ado_org: str | None = None
     ado_project: str | None = None
     ado_mcp_auth_token: SecretStr | None = None
-
+    
+    # --- Bug-fix agent: automatic trigger ---
+    agent_trigger_tag: str = "agent-ready"
 
 @lru_cache
 def get_settings() -> Settings:

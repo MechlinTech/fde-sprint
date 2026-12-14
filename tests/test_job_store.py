@@ -6,7 +6,9 @@ in conftest.py); they are skipped if the database or the jobs table is not there
 
 import pytest
 
-from app.agent.job_store import claim_next_job, enqueue_job, finish_job, requeue_job
+from app.agent.job_store import (
+    claim_next_job, enqueue_job, finish_job, list_jobs, requeue_job, requeue_running_jobs, retry_job,
+)
 
 BUG = 990001  # far away from real ticket numbers
 
@@ -70,3 +72,37 @@ def test_unknown_final_status_is_refused():
 def test_bad_bug_ids_are_refused_before_the_database(bad_id):
     with pytest.raises(ValueError):
         enqueue_job(None, bad_id)
+
+
+
+# --- Day 16 part 2b ---
+
+def test_retry_queues_a_failed_job_again(jobs_db):
+    enqueue_job(jobs_db, BUG)
+    job = claim_next_job(jobs_db)
+    finish_job(jobs_db, job.id, "failed", error="boom")
+    assert retry_job(jobs_db, job.id) is True
+    again = claim_next_job(jobs_db)
+    assert (again.id, again.attempts) == (job.id, 1)
+
+
+def test_retry_refuses_queued_and_unknown_jobs(jobs_db):
+    job_id = enqueue_job(jobs_db, BUG)
+    assert retry_job(jobs_db, job_id) is False
+    assert retry_job(jobs_db, -1) is False
+
+
+def test_interrupted_running_jobs_are_queued_again(jobs_db):
+    jobs_db.execute("UPDATE bugfix_jobs SET status = 'skipped' WHERE status = 'running'")
+    enqueue_job(jobs_db, BUG)
+    job = claim_next_job(jobs_db)
+    assert requeue_running_jobs(jobs_db) == 1
+    status = jobs_db.execute("SELECT status FROM bugfix_jobs WHERE id = %s", (job.id,)).fetchone()[0]
+    assert status == "queued"
+
+
+def test_list_shows_newest_first(jobs_db):
+    first = enqueue_job(jobs_db, BUG)
+    second = enqueue_job(jobs_db, BUG + 1)
+    rows = list_jobs(jobs_db, limit=2)
+    assert [row[0] for row in rows] == [second, first]        

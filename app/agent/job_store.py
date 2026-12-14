@@ -73,3 +73,42 @@ def finish_job(conn: psycopg.Connection, job_id: int, status: str,
 def requeue_job(conn: psycopg.Connection, job_id: int, error: str) -> bool:
     """Put a running job back in the queue (e.g. rate limit). False if it wasn't running."""
     return conn.execute(REQUEUE_SQL, (error[:500], job_id)).fetchone() is not None
+
+
+
+# --- Day 16 part 2b: for the worker and the jobs command ---
+
+LIST_SQL = """
+SELECT id, bug_id, status, attempts, plan_id, created_at, last_error
+FROM bugfix_jobs ORDER BY id DESC LIMIT %s
+"""
+
+# A human asks for one more try. Planned jobs stay planned (their plan already exists).
+RETRY_SQL = """
+UPDATE bugfix_jobs
+SET status = 'queued', attempts = 0, last_error = NULL, started_at = NULL, finished_at = NULL
+WHERE id = %s AND status IN ('skipped', 'failed')
+RETURNING id
+"""
+
+# Only one worker runs, so a job still 'running' when it starts was interrupted (e.g. Ctrl+C).
+REQUEUE_RUNNING_SQL = """
+UPDATE bugfix_jobs SET status = 'queued', started_at = NULL, last_error = 'interrupted; queued again'
+WHERE status = 'running'
+RETURNING id
+"""
+
+
+def list_jobs(conn: psycopg.Connection, limit: int = 20) -> list[tuple]:
+    """Newest jobs first: (id, bug_id, status, attempts, plan_id, created_at, last_error)."""
+    return conn.execute(LIST_SQL, (limit,)).fetchall()
+
+
+def retry_job(conn: psycopg.Connection, job_id: int) -> bool:
+    """Queue a skipped or failed job again. False if it doesn't exist or isn't skipped/failed."""
+    return conn.execute(RETRY_SQL, (job_id,)).fetchone() is not None
+
+
+def requeue_running_jobs(conn: psycopg.Connection) -> int:
+    """At worker start: put interrupted jobs back in the queue. Returns how many."""
+    return len(conn.execute(REQUEUE_RUNNING_SQL).fetchall())
