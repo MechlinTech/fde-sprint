@@ -1,0 +1,114 @@
+# Day 18: deploy the bug-fix agent to the company server.
+#
+# Runs on the self-hosted runner installed on that server (label: fde-agent). It writes .env from
+# GitHub secrets and variables, builds the images, starts the services, checks them, and deletes .env.
+# See docs/deploy.md for what the server and the repository settings need.
+#
+# Safety: this workflow never runs for pull requests (code from a pull request must never reach the
+# company server), only for pushes to main and manual runs, and only in the real repository.
+
+name: Deploy bug-fix agent
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-fde-agent
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'avi927/fde-sprint'
+    runs-on: [self-hosted, linux, fde-agent]
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: fde-agent
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Write .env from secrets and variables
+        env:
+          POSTGRES_USER: ${{ vars.POSTGRES_USER }}
+          POSTGRES_DB: ${{ vars.POSTGRES_DB }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          AGENT_GITHUB_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          AGENT_GITHUB_OWNER: ${{ vars.AGENT_GITHUB_OWNER }}
+          AGENT_GITHUB_REPO: ${{ vars.AGENT_GITHUB_REPO }}
+          AGENT_GITHUB_BASE_BRANCH: ${{ vars.AGENT_GITHUB_BASE_BRANCH }}
+          ADO_ORG: ${{ vars.ADO_ORG }}
+          ADO_PROJECT: ${{ vars.ADO_PROJECT }}
+          ADO_MCP_AUTH_TOKEN: ${{ secrets.ADO_MCP_AUTH_TOKEN }}
+          WEBHOOK_USER: ${{ vars.WEBHOOK_USER }}
+          WEBHOOK_PASSWORD: ${{ secrets.WEBHOOK_PASSWORD }}
+          AGENT_TRIGGER_TAG: ${{ vars.AGENT_TRIGGER_TAG }}
+          LLM_TIMEOUT_SECONDS: ${{ vars.LLM_TIMEOUT_SECONDS }}
+        run: |
+          set -euo pipefail
+          for name in POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD OPENAI_API_KEY OPENAI_MODEL \
+                      AGENT_GITHUB_TOKEN AGENT_GITHUB_OWNER AGENT_GITHUB_REPO ADO_ORG ADO_PROJECT \
+                      ADO_MCP_AUTH_TOKEN WEBHOOK_USER WEBHOOK_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "::error::Missing secret or variable: $name"; exit 1; fi
+          done
+          umask 077
+          {
+            echo "ENVIRONMENT=prod"
+            echo "POSTGRES_USER=$POSTGRES_USER"
+            echo "POSTGRES_DB=$POSTGRES_DB"
+            echo "POSTGRES_PASSWORD=$POSTGRES_PASSWORD"
+            echo "DATABASE_URL=postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:5433/$POSTGRES_DB"
+            echo "OPENAI_API_KEY=$OPENAI_API_KEY"
+            echo "OPENAI_MODEL=$OPENAI_MODEL"
+            [ -n "$OPENAI_BASE_URL" ] && echo "OPENAI_BASE_URL=$OPENAI_BASE_URL"
+            [ -n "$LLM_TIMEOUT_SECONDS" ] && echo "LLM_TIMEOUT_SECONDS=$LLM_TIMEOUT_SECONDS"
+            echo "GITHUB_PERSONAL_ACCESS_TOKEN=$AGENT_GITHUB_TOKEN"
+            echo "GITHUB_OWNER=$AGENT_GITHUB_OWNER"
+            echo "GITHUB_REPO=$AGENT_GITHUB_REPO"
+            echo "GITHUB_BASE_BRANCH=${AGENT_GITHUB_BASE_BRANCH:-bug-playground}"
+            echo "ADO_ORG=$ADO_ORG"
+            echo "ADO_PROJECT=$ADO_PROJECT"
+            echo "ADO_MCP_AUTH_TOKEN=$ADO_MCP_AUTH_TOKEN"
+            echo "WEBHOOK_USER=$WEBHOOK_USER"
+            echo "WEBHOOK_PASSWORD=$WEBHOOK_PASSWORD"
+            echo "AGENT_TRIGGER_TAG=${AGENT_TRIGGER_TAG:-agent-ready}"
+          } > .env
+
+      - name: Build the images
+        run: |
+          set -euo pipefail
+          docker build -f Dockerfile.tests -t fde-sprint-tests:latest .
+          docker compose --profile app build
+          docker pull ghcr.io/github/github-mcp-server
+
+      - name: Start the services
+        run: docker compose --profile app up -d --remove-orphans
+
+      - name: Check the services
+        run: |
+          set -euo pipefail
+          sleep 15
+          docker compose --profile app ps
+          receiver=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8787/hooks/azure-devops)
+          approvals=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8790/)
+          echo "receiver without password: $receiver (expected 401); approvals page: $approvals (expected 200)"
+          [ "$receiver" = "401" ] && [ "$approvals" = "200" ]
+          [ "$(docker inspect -f '{{.State.Running}}' fde-agent-worker-1)" = "true" ]
+
+      - name: Show logs if something failed
+        if: failure()
+        run: docker compose --profile app logs --tail 80
+
+      - name: Delete .env from the runner
+        if: always()
+        run: rm -f .env

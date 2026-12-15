@@ -1,4 +1,10 @@
-# Only requirements.txt is needed to build the test image. Everything else stays out of the
-# build, which also guarantees that .env and other secrets can never end up inside an image.
+# Allowlist: nothing goes into an image unless it is listed here. This guarantees that .env and other
+# secrets can never end up inside an image. The test image needs only requirements.txt; the app image
+# (Dockerfile) also needs app/, scripts/ and migrations/.
 *
 !requirements.txt
+!app/
+!scripts/
+!migrations/
+**/__pycache__
+**/*.pyc

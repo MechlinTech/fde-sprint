@@ -1,13 +1,39 @@
+# Local development: `docker compose up -d` starts only Postgres (as before).
+# Server: deploy.yml runs `docker compose --profile app up -d`, which also starts the agent.
+#
+# The app services use the server's network ("host") and listen on 127.0.0.1 only:
+#   receiver   127.0.0.1:8787  the company's HTTPS reverse proxy forwards /hooks/azure-devops here
+#   approvals  127.0.0.1:8790  internal only: open it through an SSH tunnel or the company VPN
+# The database is reached at 127.0.0.1:5433 (DATABASE_URL in .env).
+
+x-app: &app
+  image: fde-agent-app:latest
+  pull_policy: never          # built by deploy.yml, never downloaded
+  env_file: .env
+  network_mode: host
+  restart: unless-stopped
+  profiles: ["app"]
+
+# The worker and the approval page start containers on the server's Docker. Those containers see the
+# server's folders, so the repo clones must live in a folder with the same path on both sides.
+x-docker-access: &docker-access
+  environment:
+    TMPDIR: /var/lib/fde-agent/tmp
+  volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+    - /var/lib/fde-agent/tmp:/var/lib/fde-agent/tmp
+
 services:
   db:
     image: pgvector/pgvector:pg18
     container_name: fde-postgres
+    restart: unless-stopped     # comes back by itself after a reboot
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"   # this machine only, never the network
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
@@ -15,6 +41,36 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  migrate:
+    <<: *app
+    build: .
+    restart: "no"
+    command: ["python", "-m", "scripts.migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  receiver:
+    <<: *app
+    command: ["uvicorn", "app.webhook.receiver:app", "--host", "127.0.0.1", "--port", "8787", "--no-server-header"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  approvals:
+    <<: [*app, *docker-access]
+    command: ["uvicorn", "app.review.web:app", "--host", "127.0.0.1", "--port", "8790", "--no-server-header"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: [*app, *docker-access]
+    command: ["python", "-m", "scripts.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:
