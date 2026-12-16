@@ -43,7 +43,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "127.0.0.1:5433:5432"
+      - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql
     networks:
@@ -70,7 +70,7 @@ services:
     <<: *app
     command: ["uvicorn", "app.webhook.receiver:app", "--host", "0.0.0.0", "--port", "8787", "--no-server-header"]
     ports:
-      - "127.0.0.1:8787:8787"
+      - "8787:8787"
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -89,12 +89,12 @@ services:
       TMPDIR: /var/lib/fde-agent/tmp
       TRUST_DOCKER_BRIDGE: "1"
     ports:
-      - "127.0.0.1:8790:8790"
+      - "8790:8790"
     depends_on:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8790/', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5
