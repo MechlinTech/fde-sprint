@@ -2,10 +2,10 @@
 # Used by .github/workflows/deploy.yml on the Windows self-hosted runner:
 #   docker compose -f docker-compose.prod.yml up -d --remove-orphans
 #
-# Ports are bound to 127.0.0.1 only:
-#   db         127.0.0.1:5433 -> 5432  (internal services connect via db:5432)
-#   receiver   127.0.0.1:8787 -> 8787  (reverse proxy forwards /hooks/azure-devops here)
-#   approvals  127.0.0.1:8790 -> 8790  (internal only: SSH tunnel or VPN)
+# Localhost-only endpoints on the host:
+#   db         localhost:5433 -> 5432  (internal services connect via db:5432)
+#   receiver   http://localhost:8787   (reverse proxy forwards /hooks/azure-devops here)
+#   approvals  http://localhost:8790   (internal only: SSH tunnel or VPN)
 
 x-logging: &default-logging
   driver: json-file

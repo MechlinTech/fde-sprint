@@ -182,8 +182,8 @@ jobs:
             }
           }
 
-          $receiver = Get-HttpStatus -Method 'POST' -Uri 'http://127.0.0.1:8787/hooks/azure-devops'
-          $approvals = Get-HttpStatus -Method 'GET' -Uri 'http://127.0.0.1:8790/'
+          $receiver = Get-HttpStatus -Method 'POST' -Uri 'http://localhost:8787/hooks/azure-devops'
+          $approvals = Get-HttpStatus -Method 'GET' -Uri 'http://localhost:8790/'
           Write-Host "receiver without password: $receiver (expected 401); approvals page: $approvals (expected 200)"
           if ($receiver -ne 401 -or $approvals -ne 200) {
             exit 1
