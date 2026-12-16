@@ -19,7 +19,7 @@ def test_deploy_never_runs_for_pull_requests():
 
 def test_deploy_runs_only_in_the_real_repository_with_read_only_token():
     job = WORKFLOW["jobs"]["deploy"]
-    assert job["if"] == "github.repository == 'avi927/fde-sprint'"
+    assert job["if"] == "github.repository == 'MechlinTech/fde-sprint'"
     assert "self-hosted" in job["runs-on"]
     assert WORKFLOW["permissions"] == {"contents": "read"}
 

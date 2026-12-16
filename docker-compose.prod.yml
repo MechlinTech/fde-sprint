@@ -1,0 +1,111 @@
+# Production Docker Compose configuration for the bug-fix agent.
+# Used by .github/workflows/deploy.yml on the Windows self-hosted runner:
+#   docker compose -f docker-compose.prod.yml up -d --remove-orphans
+#
+# Ports are bound to 127.0.0.1 only:
+#   db         127.0.0.1:5433 -> 5432  (internal services connect via db:5432)
+#   receiver   127.0.0.1:8787 -> 8787  (reverse proxy forwards /hooks/azure-devops here)
+#   approvals  127.0.0.1:8790 -> 8790  (internal only: SSH tunnel or VPN)
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-app: &app
+  image: ${DOCKERHUB_USERNAME}/fde-agent-app:${IMAGE_TAG:-latest}
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+  networks:
+    - fde-net
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging: *default-logging
+
+x-docker-access: &docker-access
+  environment:
+    DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    TMPDIR: /var/lib/fde-agent/tmp
+  volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+    - /var/lib/fde-agent/tmp:/var/lib/fde-agent/tmp
+
+services:
+  db:
+    image: pgvector/pgvector:pg18
+    container_name: fde-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    networks:
+      - fde-net
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    <<: *app
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: "no"
+    command: ["python", "-m", "scripts.migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  receiver:
+    <<: *app
+    command: ["uvicorn", "app.webhook.receiver:app", "--host", "0.0.0.0", "--port", "8787", "--no-server-header"]
+    ports:
+      - "127.0.0.1:8787:8787"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s = socket.create_connection(('127.0.0.1', 8787), 2); s.close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  approvals:
+    <<: [*app, *docker-access]
+    command: ["uvicorn", "app.review.web:app", "--host", "0.0.0.0", "--port", "8790", "--no-server-header"]
+    ports:
+      - "127.0.0.1:8790:8790"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  worker:
+    <<: [*app, *docker-access]
+    command: ["python", "-m", "scripts.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+networks:
+  fde-net:
+    driver: bridge
+
+volumes:
+  pgdata:

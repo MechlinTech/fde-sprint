@@ -1,11 +1,11 @@
-# Day 18: deploy the bug-fix agent to the company server.
+# Deploy the bug-fix agent to the Windows self-hosted runner.
 #
-# Runs on the self-hosted runner installed on that server (label: fde-agent). It writes .env from
-# GitHub secrets and variables, builds the images, starts the services, checks them, and deletes .env.
-# See docs/deploy.md for what the server and the repository settings need.
+# Runs on the Windows self-hosted runner using PowerShell. It writes .env from
+# GitHub secrets, logs in to Docker Hub (docker/login-action@v3), builds, tags,
+# and pushes the images, starts the services, checks them, and deletes .env.
 #
 # Safety: this workflow never runs for pull requests (code from a pull request must never reach the
-# company server), only for pushes to main and manual runs, and only in the real repository.
+# server), only for pushes to main and manual runs, and only in the real repository.
 
 name: Deploy bug-fix agent
 
@@ -23,11 +23,15 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.repository == 'avi927/fde-sprint'
-    runs-on: [self-hosted, linux, fde-agent]
+    if: github.repository == 'MechlinTech/fde-sprint'
+    runs-on: [self-hosted, windows]
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
     env:
       COMPOSE_PROJECT_NAME: fde-agent
+      COMPOSE_FILE: docker-compose.prod.yml
 
     steps:
       - name: Check out the code
@@ -35,80 +39,168 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Write .env from secrets and variables
+      - name: Write .env from GitHub secrets
         env:
-          POSTGRES_USER: ${{ vars.POSTGRES_USER }}
-          POSTGRES_DB: ${{ vars.POSTGRES_DB }}
+          ENVIRONMENT: ${{ secrets.ENVIRONMENT }}
+          LOG_LEVEL: ${{ secrets.LOG_LEVEL }}
+          DEFAULT_CHUNK_CONFIG: ${{ secrets.DEFAULT_CHUNK_CONFIG }}
+          POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
+          POSTGRES_DB: ${{ secrets.POSTGRES_DB }}
           POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
-          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
-          AGENT_GITHUB_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
-          AGENT_GITHUB_OWNER: ${{ vars.AGENT_GITHUB_OWNER }}
-          AGENT_GITHUB_REPO: ${{ vars.AGENT_GITHUB_REPO }}
-          AGENT_GITHUB_BASE_BRANCH: ${{ vars.AGENT_GITHUB_BASE_BRANCH }}
-          ADO_ORG: ${{ vars.ADO_ORG }}
-          ADO_PROJECT: ${{ vars.ADO_PROJECT }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ secrets.OPENAI_MODEL }}
+          ANTHROPIC_MODEL: ${{ secrets.ANTHROPIC_MODEL }}
+          RAG_SEARCH_MODE: ${{ secrets.RAG_SEARCH_MODE }}
+          RAG_RERANK: ${{ secrets.RAG_RERANK }}
+          PERSONAL_ACCESS_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          REPO_OWNER: ${{ secrets.REPO_OWNER }}
+          REPO_NAME: ${{ secrets.REPO_NAME }}
+          AGENT_GITHUB_BASE_BRANCH: ${{ secrets.AGENT_GITHUB_BASE_BRANCH }}
+          ADO_ORG: ${{ secrets.ADO_ORG }}
+          ADO_PROJECT: ${{ secrets.ADO_PROJECT }}
           ADO_MCP_AUTH_TOKEN: ${{ secrets.ADO_MCP_AUTH_TOKEN }}
-          WEBHOOK_USER: ${{ vars.WEBHOOK_USER }}
+          WEBHOOK_USER: ${{ secrets.WEBHOOK_USER }}
           WEBHOOK_PASSWORD: ${{ secrets.WEBHOOK_PASSWORD }}
-          AGENT_TRIGGER_TAG: ${{ vars.AGENT_TRIGGER_TAG }}
-          LLM_TIMEOUT_SECONDS: ${{ vars.LLM_TIMEOUT_SECONDS }}
+          AGENT_TRIGGER_TAG: ${{ secrets.AGENT_TRIGGER_TAG }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          set -euo pipefail
-          for name in POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD OPENAI_API_KEY OPENAI_MODEL \
-                      AGENT_GITHUB_TOKEN AGENT_GITHUB_OWNER AGENT_GITHUB_REPO ADO_ORG ADO_PROJECT \
-                      ADO_MCP_AUTH_TOKEN WEBHOOK_USER WEBHOOK_PASSWORD; do
-            if [ -z "${!name}" ]; then echo "::error::Missing secret or variable: $name"; exit 1; fi
-          done
-          umask 077
-          {
-            echo "ENVIRONMENT=prod"
-            echo "POSTGRES_USER=$POSTGRES_USER"
-            echo "POSTGRES_DB=$POSTGRES_DB"
-            echo "POSTGRES_PASSWORD=$POSTGRES_PASSWORD"
-            echo "DATABASE_URL=postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:5433/$POSTGRES_DB"
-            echo "OPENAI_API_KEY=$OPENAI_API_KEY"
-            echo "OPENAI_MODEL=$OPENAI_MODEL"
-            [ -n "$OPENAI_BASE_URL" ] && echo "OPENAI_BASE_URL=$OPENAI_BASE_URL"
-            [ -n "$LLM_TIMEOUT_SECONDS" ] && echo "LLM_TIMEOUT_SECONDS=$LLM_TIMEOUT_SECONDS"
-            echo "GITHUB_PERSONAL_ACCESS_TOKEN=$AGENT_GITHUB_TOKEN"
-            echo "GITHUB_OWNER=$AGENT_GITHUB_OWNER"
-            echo "GITHUB_REPO=$AGENT_GITHUB_REPO"
-            echo "GITHUB_BASE_BRANCH=${AGENT_GITHUB_BASE_BRANCH:-bug-playground}"
-            echo "ADO_ORG=$ADO_ORG"
-            echo "ADO_PROJECT=$ADO_PROJECT"
-            echo "ADO_MCP_AUTH_TOKEN=$ADO_MCP_AUTH_TOKEN"
-            echo "WEBHOOK_USER=$WEBHOOK_USER"
-            echo "WEBHOOK_PASSWORD=$WEBHOOK_PASSWORD"
-            echo "AGENT_TRIGGER_TAG=${AGENT_TRIGGER_TAG:-agent-ready}"
-          } > .env
+          $ErrorActionPreference = 'Stop'
+          $required = @(
+            'POSTGRES_USER', 'POSTGRES_DB', 'POSTGRES_PASSWORD',
+            'OPENAI_API_KEY', 'OPENAI_MODEL',
+            'PERSONAL_ACCESS_TOKEN', 'REPO_OWNER', 'REPO_NAME',
+            'ADO_ORG', 'ADO_PROJECT', 'ADO_MCP_AUTH_TOKEN',
+            'WEBHOOK_USER', 'WEBHOOK_PASSWORD',
+            'DOCKERHUB_USERNAME', 'DOCKERHUB_TOKEN'
+          )
+          foreach ($name in $required) {
+            $val = [Environment]::GetEnvironmentVariable($name)
+            if ([string]::IsNullOrWhiteSpace($val)) {
+              Write-Host "::error::Missing secret: $name"
+              exit 1
+            }
+          }
 
-      - name: Build the images
+          $envName = if ($env:ENVIRONMENT) { $env:ENVIRONMENT } else { 'prod' }
+          $logLevel = if ($env:LOG_LEVEL) { $env:LOG_LEVEL } else { 'INFO' }
+          $baseBranch = if ($env:AGENT_GITHUB_BASE_BRANCH) { $env:AGENT_GITHUB_BASE_BRANCH } else { 'bug-playground' }
+          $triggerTag = if ($env:AGENT_TRIGGER_TAG) { $env:AGENT_TRIGGER_TAG } else { 'agent-ready' }
+          $dbUrl = if ($env:DATABASE_URL) {
+            $env:DATABASE_URL
+          } else {
+            "postgresql://$($env:POSTGRES_USER):$($env:POSTGRES_PASSWORD)@127.0.0.1:5433/$($env:POSTGRES_DB)"
+          }
+
+          $lines = [System.Collections.Generic.List[string]]::new()
+          $lines.Add("ENVIRONMENT=$envName")
+          $lines.Add("LOG_LEVEL=$logLevel")
+          if ($env:DEFAULT_CHUNK_CONFIG) { $lines.Add("DEFAULT_CHUNK_CONFIG=$($env:DEFAULT_CHUNK_CONFIG)") }
+          $lines.Add("POSTGRES_USER=$($env:POSTGRES_USER)")
+          $lines.Add("POSTGRES_DB=$($env:POSTGRES_DB)")
+          $lines.Add("POSTGRES_PASSWORD=$($env:POSTGRES_PASSWORD)")
+          $lines.Add("DATABASE_URL=$dbUrl")
+          $lines.Add("OPENAI_API_KEY=$($env:OPENAI_API_KEY)")
+          $lines.Add("OPENAI_MODEL=$($env:OPENAI_MODEL)")
+          if ($env:OPENAI_BASE_URL) { $lines.Add("OPENAI_BASE_URL=$($env:OPENAI_BASE_URL)") }
+          if ($env:ANTHROPIC_MODEL) { $lines.Add("ANTHROPIC_MODEL=$($env:ANTHROPIC_MODEL)") }
+          if ($env:RAG_SEARCH_MODE) { $lines.Add("RAG_SEARCH_MODE=$($env:RAG_SEARCH_MODE)") }
+          if ($env:RAG_RERANK) { $lines.Add("RAG_RERANK=$($env:RAG_RERANK)") }
+          $lines.Add("GITHUB_PERSONAL_ACCESS_TOKEN=$($env:PERSONAL_ACCESS_TOKEN)")
+          $lines.Add("GITHUB_OWNER=$($env:REPO_OWNER)")
+          $lines.Add("GITHUB_REPO=$($env:REPO_NAME)")
+          $lines.Add("GITHUB_BASE_BRANCH=$baseBranch")
+          $lines.Add("ADO_ORG=$($env:ADO_ORG)")
+          $lines.Add("ADO_PROJECT=$($env:ADO_PROJECT)")
+          $lines.Add("ADO_MCP_AUTH_TOKEN=$($env:ADO_MCP_AUTH_TOKEN)")
+          $lines.Add("WEBHOOK_USER=$($env:WEBHOOK_USER)")
+          $lines.Add("WEBHOOK_PASSWORD=$($env:WEBHOOK_PASSWORD)")
+          $lines.Add("AGENT_TRIGGER_TAG=$triggerTag")
+          $lines.Add("DOCKERHUB_USERNAME=$($env:DOCKERHUB_USERNAME)")
+          $lines.Add("IMAGE_TAG=$($env:GITHUB_SHA)")
+
+          $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+          [System.IO.File]::WriteAllLines("$PWD\.env", $lines, $utf8NoBom)
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build, tag, and push images
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          set -euo pipefail
-          docker build -f Dockerfile.tests -t fde-sprint-tests:latest .
-          docker compose --profile app build
-          docker pull ghcr.io/github/github-mcp-server
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:DOCKERHUB_USERNAME
+          $sha = $env:GITHUB_SHA
+
+          function Invoke-Docker {
+            param([string[]]$DockerArgs)
+            & docker @DockerArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          Invoke-Docker @('build', '-f', 'Dockerfile.tests', '-t', 'fde-sprint-tests:latest', '-t', "${repo}/fde-sprint-tests:latest", '-t', "${repo}/fde-sprint-tests:${sha}", '.')
+          Invoke-Docker @('build', '-f', 'Dockerfile', '-t', "${repo}/fde-agent-app:latest", '-t', "${repo}/fde-agent-app:${sha}", '.')
+          Invoke-Docker @('push', "${repo}/fde-sprint-tests:latest")
+          Invoke-Docker @('push', "${repo}/fde-sprint-tests:${sha}")
+          Invoke-Docker @('push', "${repo}/fde-agent-app:latest")
+          Invoke-Docker @('push', "${repo}/fde-agent-app:${sha}")
+          Invoke-Docker @('pull', 'ghcr.io/github/github-mcp-server')
 
       - name: Start the services
-        run: docker compose --profile app up -d --remove-orphans
+        run: |
+          docker compose up -d --remove-orphans
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check the services
         run: |
-          set -euo pipefail
-          sleep 15
-          docker compose --profile app ps
-          receiver=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8787/hooks/azure-devops)
-          approvals=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8790/)
-          echo "receiver without password: $receiver (expected 401); approvals page: $approvals (expected 200)"
-          [ "$receiver" = "401" ] && [ "$approvals" = "200" ]
-          [ "$(docker inspect -f '{{.State.Running}}' fde-agent-worker-1)" = "true" ]
+          $ErrorActionPreference = 'Stop'
+          Start-Sleep -Seconds 15
+          docker compose ps
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          function Get-HttpStatus {
+            param([string]$Method, [string]$Uri)
+            try {
+              $resp = Invoke-WebRequest -UseBasicParsing -Method $Method -Uri $Uri -TimeoutSec 10
+              return [int]$resp.StatusCode
+            } catch [System.Net.WebException] {
+              if ($_.Exception.Response) {
+                return [int]$_.Exception.Response.StatusCode
+              }
+              throw
+            } catch {
+              if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+                return [int]$_.Exception.Response.StatusCode
+              }
+              throw
+            }
+          }
+
+          $receiver = Get-HttpStatus -Method 'POST' -Uri 'http://127.0.0.1:8787/hooks/azure-devops'
+          $approvals = Get-HttpStatus -Method 'GET' -Uri 'http://127.0.0.1:8790/'
+          Write-Host "receiver without password: $receiver (expected 401); approvals page: $approvals (expected 200)"
+          if ($receiver -ne 401 -or $approvals -ne 200) {
+            exit 1
+          }
+
+          $workerRunning = (docker inspect -f '{{.State.Running}}' fde-agent-worker-1).Trim()
+          if ($LASTEXITCODE -ne 0 -or $workerRunning -ne 'true') {
+            Write-Host "::error::Worker container is not running (state: $workerRunning)"
+            exit 1
+          }
 
       - name: Show logs if something failed
         if: failure()
-        run: docker compose --profile app logs --tail 80
+        run: docker compose logs --tail 80
 
       - name: Delete .env from the runner
         if: always()
-        run: rm -f .env
+        run: |
+          # rm -f .env
+          if (Test-Path .env) { Remove-Item -Force .env }
