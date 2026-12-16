@@ -9,7 +9,9 @@ this page through an SSH tunnel. Approving runs exactly the same code as
 from __future__ import annotations
 
 import html
+import ipaddress
 import logging
+import os
 import secrets
 import threading
 from dataclasses import dataclass
@@ -31,6 +33,18 @@ from app.db import get_connection
 log = logging.getLogger(__name__)
 
 LOCAL_CLIENTS = {"127.0.0.1", "::1"}
+DOCKER_BRIDGE_NET = ipaddress.ip_network("172.16.0.0/12")
+
+
+def _is_allowed_client(host: str) -> bool:
+    if host in LOCAL_CLIENTS:
+        return True
+    if os.getenv("TRUST_DOCKER_BRIDGE", "").lower() in {"1", "true", "yes"}:
+        try:
+            return ipaddress.ip_address(host) in DOCKER_BRIDGE_NET
+        except ValueError:
+            return False
+    return False
 CSRF_TOKEN = secrets.token_urlsafe(32)  # new on every start; only our own pages contain it
 SECURITY_HEADERS = {
     # No scripts at all; forms may only post back to this page; nobody may frame it.
@@ -49,7 +63,7 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 @app.middleware("http")
 async def local_only(request: Request, call_next):
     client = request.client.host if request.client else ""
-    if client not in LOCAL_CLIENTS:
+    if not _is_allowed_client(client):
         return Response("Forbidden", status_code=403)
     response = await call_next(request)
     for name, value in SECURITY_HEADERS.items():
