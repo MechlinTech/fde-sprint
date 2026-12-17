@@ -57,7 +57,8 @@ SECURITY_HEADERS = {
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 # Host check: blocks "DNS rebinding", where a web page tricks the browser into calling us.
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+_extra_hosts = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "").split(",") if h.strip()]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", *_extra_hosts])
 
 
 @app.middleware("http")

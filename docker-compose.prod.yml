@@ -88,6 +88,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       TMPDIR: /var/lib/fde-agent/tmp
       TRUST_DOCKER_BRIDGE: "1"
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-bugfixagent.mechlintech.com}
     ports:
       - "8790:8790"
     depends_on:
