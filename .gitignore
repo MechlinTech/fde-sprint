@@ -1,8 +1,7 @@
 .venv/
-.env
 __pycache__/
 *.pyc
 .cache/
 node_modules
 .pytest_cache/
-.vscode/
+config.bat
