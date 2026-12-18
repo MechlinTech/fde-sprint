@@ -14,6 +14,8 @@ from app.agent.job_store import requeue_running_jobs
 from app.agent.worker import process_next
 from app.db import get_connection
 
+import utils.transport
+import utils.session
 POLL_SECONDS = 15
 RETRY_DELAY_SECONDS = 300  # after a rate limit or an infrastructure error
 
